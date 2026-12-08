@@ -460,7 +460,7 @@ pub struct App {
     /// Set once the gateway stream thread has been started (`services::numa_events`).
     numa_events_started: bool,
     numa_hotkey: bool,
-    /// Ctrl+Alt+Shift+S capture latch.
+    /// Ctrl+Space capture latch.
     numa_capture_hotkey: bool,
     /// Ctrl+Alt+M mute toggle latch.
     numa_mute_hotkey: bool,
@@ -5662,11 +5662,10 @@ impl App {
     fn poll_numa_hotkey(&mut self) {
         let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 };
         let alt = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) < 0 };
-        let shift = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 };
-        let capture = ctrl && alt && shift && unsafe { GetAsyncKeyState(b'S' as i32) < 0 };
+        let capture = ctrl && unsafe { GetAsyncKeyState(VK_SPACE.0 as i32) < 0 };
         if capture && !self.numa_capture_hotkey {
             self.numa_capture_hotkey = true;
-            pinfo!("numa: Ctrl+Alt+Shift+S captured the virtual desktop");
+            pinfo!("numa: Ctrl+Space captured the virtual desktop");
             self.numa_cmd(NumaCmd::Capture);
         } else if !capture {
             self.numa_capture_hotkey = false;
@@ -5684,7 +5683,7 @@ impl App {
         } else if !mute {
             self.numa_mute_hotkey = false;
         }
-        let held = ctrl && alt && !shift && !mute;
+        let held = ctrl && alt && !mute;
         if held && !self.numa_hotkey {
             self.numa_hotkey = true;
             pinfo!("numa: Ctrl+Alt detected; opening notch and recording");

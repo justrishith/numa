@@ -321,7 +321,7 @@ the current provider reaches quota or authentication failure.
   dimension/monitor validation, and tests. Poni capture and vision grounding
   remain separate missing pieces; no fake vision response was added.
 - **7 Dec 2026 (P1)** - Added one-shot Windows virtual-desktop capture on
-  `Ctrl+Alt+Shift+S`. Poni captures off the UI thread, masks its own window,
+  `Ctrl+Space`. Poni captures off the UI thread, masks its own window,
   converts GDI BGRA to PNG RGBA, includes cursor coordinates, and posts to the
   gateway. Vision grounding remains intentionally unimplemented.
 - **6 Dec 2026** - Doc created. Jobs loop, connectors, media and app tools
