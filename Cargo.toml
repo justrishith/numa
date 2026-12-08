@@ -1,0 +1,52 @@
+[workspace]
+resolver = "2"
+members = ["crates/poni-core", "crates/studio-usage", "crates/poni"]
+
+[workspace.package]
+version = "0.2.23"
+edition = "2021"
+publish = false
+license = "MIT"
+repository = "https://github.com/lucacadalora/oyenza-studio"
+homepage = "https://github.com/lucacadalora/oyenza-studio"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+# Libraries that run for moments and never in a frame, built for size instead
+# of speed (AGENTS.md, Keep it light): paired phone drop's WebRTC (str0m and
+# what it pulls in), the Japanese dictionary's tokenizer and unpacker, JSON
+# and QR codes. Poni's own code keeps opt-level 3.
+[profile.release.package.str0m]
+opt-level = "s"
+[profile.release.package.str0m-proto]
+opt-level = "s"
+[profile.release.package.str0m-wincrypto]
+opt-level = "s"
+[profile.release.package.dimpl]
+opt-level = "s"
+[profile.release.package.sctp-proto]
+opt-level = "s"
+[profile.release.package.combine]
+opt-level = "s"
+[profile.release.package.is]
+opt-level = "s"
+[profile.release.package.vibrato]
+opt-level = "s"
+[profile.release.package.ruzstd]
+opt-level = "s"
+[profile.release.package.serde_json]
+opt-level = "s"
+[profile.release.package.qrcodegen]
+opt-level = "s"
+# The AI tab's readers (crates/studio-usage): JSON and log parsing that runs
+# for moments every few minutes, while the tab is open or its notices are on.
+[profile.release.package.studio-usage]
+opt-level = "s"
