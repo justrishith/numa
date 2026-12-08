@@ -77,9 +77,9 @@ without behavior · `MISSING` not built · `BLOCKED` built but externally stoppe
 
 | Capability | Clicky | NUMA today | Status |
 | --- | --- | --- | --- |
-| Screenshot all monitors on hotkey | Yes | None; Poni only excludes itself from capture | MISSING |
+| Screenshot all monitors on hotkey | Yes | `Ctrl+Alt+Shift+S` captures the virtual desktop once and masks NUMA | PARTIAL |
 | Screen frame ingestion | n/a | Bounded `POST /v1/screen` accepts PNG/JPEG metadata and keeps the latest frame | PARTIAL |
-| Knows which monitor holds the cursor | Yes, labelled | None | MISSING |
+| Knows which monitor holds the cursor | Yes, labelled | Frame includes virtual-desktop bounds and cursor coordinates | PARTIAL |
 | Accessibility-tree grounding | Yes (Windows UIA) | None | MISSING |
 | Offline OCR fallback | Yes | None (Windows.Media.Ocr available) | MISSING |
 | Vision-model grounding | Yes | None; model lane is text-only today | MISSING |
@@ -320,6 +320,10 @@ the current provider reaches quota or authentication failure.
   ingestion at `POST /v1/screen`, latest-frame metadata at `GET /v1/screen`,
   dimension/monitor validation, and tests. Poni capture and vision grounding
   remain separate missing pieces; no fake vision response was added.
+- **7 Dec 2026 (P1)** - Added one-shot Windows virtual-desktop capture on
+  `Ctrl+Alt+Shift+S`. Poni captures off the UI thread, masks its own window,
+  converts GDI BGRA to PNG RGBA, includes cursor coordinates, and posts to the
+  gateway. Vision grounding remains intentionally unimplemented.
 - **6 Dec 2026** - Doc created. Jobs loop, connectors, media and app tools
   verified; model blocked on quota; Copilot absent from the local OpenCode
   catalog; no perception or pointing row is LIVE yet.

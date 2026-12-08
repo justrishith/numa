@@ -166,6 +166,8 @@ pub enum NotesCmd {
 pub enum NumaCmd {
     Start,
     Stop,
+    /// Capture the virtual desktop once and send it to NUMA's gateway.
+    Capture,
     Mute,
     Unmute,
     /// A gateway run asked for permission and the user granted it.

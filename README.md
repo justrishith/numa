@@ -19,6 +19,8 @@ cards, an audit trail, and Composio connectors.
   and window state before NUMA reports success.
 - **Voice path** - Poni sends audio through the gateway for transcription,
   routing, and speech synthesis, then plays the response locally.
+- **Screen context** - press `Ctrl+Alt+Shift+S` to capture the virtual desktop
+  once and send a masked frame to the local gateway.
 - **Connector lane** - GitHub, Gmail, and Todoist actions run through
   Composio MCP with centralized policy, approvals, and execution history.
 - **Agent lane** - OpenCode is managed as a service by the gateway for

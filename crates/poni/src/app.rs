@@ -460,6 +460,8 @@ pub struct App {
     /// Set once the gateway stream thread has been started (`services::numa_events`).
     numa_events_started: bool,
     numa_hotkey: bool,
+    /// Ctrl+Alt+Shift+S capture latch.
+    numa_capture_hotkey: bool,
     /// Ctrl+Alt+M mute toggle latch.
     numa_mute_hotkey: bool,
     /// A wake-word turn starts in the compact notch; explicit push-to-talk
@@ -807,6 +809,7 @@ impl App {
             numa_mic: None,
             numa_events_started: false,
             numa_hotkey: false,
+            numa_capture_hotkey: false,
             numa_mute_hotkey: false,
             numa_compact_capture: false,
             numa_listen_until: None,
@@ -5659,6 +5662,15 @@ impl App {
     fn poll_numa_hotkey(&mut self) {
         let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 };
         let alt = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) < 0 };
+        let shift = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 };
+        let capture = ctrl && alt && shift && unsafe { GetAsyncKeyState(b'S' as i32) < 0 };
+        if capture && !self.numa_capture_hotkey {
+            self.numa_capture_hotkey = true;
+            pinfo!("numa: Ctrl+Alt+Shift+S captured the virtual desktop");
+            self.numa_cmd(NumaCmd::Capture);
+        } else if !capture {
+            self.numa_capture_hotkey = false;
+        }
         let mute = ctrl && alt && unsafe { GetAsyncKeyState(b'M' as i32) < 0 };
         if mute && !self.numa_mute_hotkey {
             self.numa_mute_hotkey = true;
@@ -5672,7 +5684,7 @@ impl App {
         } else if !mute {
             self.numa_mute_hotkey = false;
         }
-        let held = ctrl && alt && !mute;
+        let held = ctrl && alt && !shift && !mute;
         if held && !self.numa_hotkey {
             self.numa_hotkey = true;
             pinfo!("numa: Ctrl+Alt detected; opening notch and recording");
@@ -5761,6 +5773,9 @@ impl App {
                         self.st.ui.numa.phase = crate::state::NumaPhase::Error(error.to_string())
                     }
                 }
+            }
+            NumaCmd::Capture => {
+                services::capture::capture_and_send(self.hwnd);
             }
             NumaCmd::Stop => {
                 let Some(mic) = self.numa_mic.take() else {
