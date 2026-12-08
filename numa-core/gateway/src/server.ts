@@ -8,22 +8,21 @@ import type { EventBus } from "./events.ts";
 import { ExecutionError, type ExecutionEngine } from "./execution.ts";
 import type { JobRunner } from "./jobs.ts";
 import { JobError } from "./jobs.ts";
+import { askFast } from "./fast-chat.ts";
 import {
   activeModel,
-  askOpenCode,
   closeOpenCodeSession,
   interruptOpenCode,
-  isConnectionFailure,
   modelChainSnapshot,
   OpenCodeCancelledError,
   openCodeHealth,
   resolveModel,
   spokenUpstreamError,
 } from "./opencode.ts";
-import { ensureOpenCodeOnce } from "./opencode-service.ts";
 import type { ToolRegistry } from "./registry.ts";
 import { type RouteMatch, approvalIntent, jobGoal, routeText } from "./router.ts";
 import { ScreenFrameStore, ScreenVisionUnavailableError } from "./screen.ts";
+import { ModelUnavailableError, chatModel, openRouterKey, visionModel } from "./openrouter.ts";
 
 const executionRequestSchema = z.object({
   toolId: z.string().min(1),
@@ -71,17 +70,9 @@ const screenAnalysisSchema = z.object({
   question: z.string().trim().min(1).max(500).optional(),
 });
 
-// OpenCode reuses one conversation/session. It cannot safely accept a second
-// prompt while the first tool loop is still running; queueing voice turns here
-// only turns a stale command into a five-minute timeout.
-//
-// The lock carries a generation and a start time so a handler that wedged
-// without ever returning can be released: the next request sees a stale lock
-// and takes the lane, and a late `finally` from the old handler cannot clear
-// the new one.
-const OPENCODE_LOCK_STALE_MS = 6 * 60 * 1000;
-let openCodeGeneration = 0;
-let openCodeInFlight: { generation: number; startedAt: number } | null = null;
+// OpenCode now serves only the job planner, so voice turns no longer contend
+// for its single session. The confirmation flag below belongs to the explicit
+// "close that task" exchange, which is still reachable by voice.
 let closeConfirmationPending = false;
 
 function serialize(row: ExecutionRow) {  return {
@@ -154,6 +145,12 @@ function spokenAppReply(row: ExecutionRow, route: RouteMatch): string {
   }
   if (row.status === "awaiting_approval") return "That needs your approval first.";
   if (row.status === "cancelled") return "Cancelled.";
+  // A launch that Windows accepted but the 12-second check missed is not a
+  // failure: slow Store apps and web wrappers open without a matching title.
+  // Say what is true instead of telling the user nothing happened.
+  if (verification?.detail && /is starting|confirm/.test(verification.detail)) {
+    return `I sent ${label} to open, but I couldn't confirm it came up.`;
+  }
   return `I couldn't open ${label}.`;
 }
 
@@ -318,6 +315,9 @@ export async function buildServer(deps: GatewayDeps): Promise<FastifyInstance> {
     if (error instanceof ExecutionError) {
       return reply.status(error.statusCode).send({ error: error.message });
     }
+    if (error instanceof ModelUnavailableError) {
+      return reply.status(error.statusCode).send({ error: error.message });
+    }
     if (error instanceof ScreenVisionUnavailableError) {
       return reply.status(error.statusCode).send({ error: error.message });
     }
@@ -352,6 +352,9 @@ export async function buildServer(deps: GatewayDeps): Promise<FastifyInstance> {
       db: "up",
       tools: deps.registry.list().length,
       stt: deepgramKey() ? "configured" : "missing_key",
+      // What actually answers a spoken question now: one direct model call.
+      chat: openRouterKey() ? chatModel() : "missing_key",
+      vision: openRouterKey() ? visionModel() : "missing_key",
       opencode: opencode.up ? "up" : "down",
       model: model?.model ?? activeModel() ?? "unresolved",
       modelChain: model?.chain ?? modelChainSnapshot(),
@@ -611,41 +614,16 @@ export async function buildServer(deps: GatewayDeps): Promise<FastifyInstance> {
       });
     }
 
-    if (openCodeInFlight && Date.now() - openCodeInFlight.startedAt < OPENCODE_LOCK_STALE_MS) {
-      return reply.status(409).send({
-        error: "NUMA is still working on the previous coding request",
-      });
-    }
-    if (openCodeInFlight) {
-      // The previous handler stopped responding before its own timeout fired.
-      // Take the lane instead of leaving voice coding dead until a restart.
-      openCodeInFlight = null;
-    }
-
-    const generation = ++openCodeGeneration;
-    openCodeInFlight = { generation, startedAt: Date.now() };
-    try {
-      let result;
-      try {
-        result = await askOpenCode(parsed.data.text);
-      } catch (error) {
-        // A dead server between boot and now is recoverable: start it and retry
-        // once, rather than surfacing a 502 the user can do nothing about.
-        if (!isConnectionFailure(error)) throw error;
-        await ensureOpenCodeOnce();
-        result = await askOpenCode(parsed.data.text);
-      }
-      return reply.status(200).send({
-        reply: result.text,
-        route: "opencode",
-        sessionId: result.sessionId,
-        ms: result.ms,
-      });
-    } finally {
-      // Only clear the lock this handler owns; a newer request may have taken
-      // over after an interrupt or a stale-lock release.
-      if (openCodeInFlight?.generation === generation) openCodeInFlight = null;
-    }
+    // The conversational lane: one bounded model call, no tool loop and no
+    // queue. It used to hand the turn to OpenCode, which could hold the answer
+    // for minutes while the user had already moved on to their next command.
+    const answer = await askFast(parsed.data.text);
+    return reply.status(200).send({
+      reply: answer.text,
+      route: "chat",
+      model: answer.model,
+      ms: answer.ms,
+    });
   });
 
   app.post("/v1/interrupt", async (_request, reply) => {
@@ -673,11 +651,6 @@ export async function buildServer(deps: GatewayDeps): Promise<FastifyInstance> {
     }
     const result = await interruptOpenCode();
     if (result.active && result.cancelled) closeConfirmationPending = true;
-    if (!result.active) {
-      // There was no prompt to abort inside OpenCode, but a request handler may
-      // still be wedged on the lane. The user asked to stop, so release it.
-      openCodeInFlight = null;
-    }
     return reply.status(200).send({
       ...result,
       status: result.cancelled ? "cancelled" : result.active ? "cancellation_unconfirmed" : "idle",

@@ -460,6 +460,10 @@ pub struct App {
     /// Set once the gateway stream thread has been started (`services::numa_events`).
     numa_events_started: bool,
     numa_hotkey: bool,
+    /// When Ctrl+Alt went down, so a tap and a hold can be told apart.
+    numa_hotkey_at: Option<f64>,
+    /// True once a Ctrl+Alt hold has lasted long enough to be dictation.
+    numa_talking: bool,
     /// Ctrl+Space capture latch.
     numa_capture_hotkey: bool,
     /// Ctrl+Alt+M mute toggle latch.
@@ -809,6 +813,8 @@ impl App {
             numa_mic: None,
             numa_events_started: false,
             numa_hotkey: false,
+            numa_hotkey_at: None,
+            numa_talking: false,
             numa_capture_hotkey: false,
             numa_mute_hotkey: false,
             numa_compact_capture: false,
@@ -5684,14 +5690,40 @@ impl App {
             self.numa_mute_hotkey = false;
         }
         let held = ctrl && alt && !mute;
+        // Ctrl+Alt is two gestures on one chord: a tap takes the screenshot the
+        // user is asking about, a hold dictates. Nothing opens until the hold is
+        // long enough to be speech, so a tap never flashes the mic.
+        const HOLD_SECS: f64 = 0.28;
+        let now = clock::mono();
         if held && !self.numa_hotkey {
             self.numa_hotkey = true;
-            pinfo!("numa: Ctrl+Alt detected; opening notch and recording");
-            self.numa_cmd(NumaCmd::Start);
+            self.numa_hotkey_at = Some(now);
+            self.numa_talking = false;
         } else if !held && self.numa_hotkey {
             self.numa_hotkey = false;
-            pinfo!("numa: Ctrl+Alt released; transcribing recording");
-            self.numa_cmd(NumaCmd::Stop);
+            let held_for = self
+                .numa_hotkey_at
+                .take()
+                .map(|start| now - start)
+                .unwrap_or(0.0);
+            if self.numa_talking {
+                self.numa_talking = false;
+                pinfo!("numa: Ctrl+Alt released after {held_for:.2}s; transcribing");
+                self.numa_cmd(NumaCmd::Stop);
+            } else {
+                pinfo!("numa: Ctrl+Alt tapped; capturing the screen");
+                self.numa_cmd(NumaCmd::Capture);
+            }
+        } else if held && !self.numa_talking {
+            let long_enough = self
+                .numa_hotkey_at
+                .map(|start| now - start >= HOLD_SECS)
+                .unwrap_or(false);
+            if long_enough {
+                self.numa_talking = true;
+                pinfo!("numa: Ctrl+Alt held; opening notch and recording");
+                self.numa_cmd(NumaCmd::Start);
+            }
         }
     }
 

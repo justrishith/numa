@@ -250,7 +250,7 @@ export const appLaunchTool = defineTool<z.infer<typeof inputSchema>>({
       return { verified: true, detail: `${data.label} was already open` };
     }
 
-    const deadline = Date.now() + 8_000;
+    const deadline = Date.now() + 12_000;
     let lastDetail = "";
 
     while (Date.now() < deadline) {
@@ -271,7 +271,7 @@ export const appLaunchTool = defineTool<z.infer<typeof inputSchema>>({
             data: { before: data.beforeProcesses, after },
           };
         }
-        lastDetail = `${data.label} did not appear within 8 seconds`;
+        lastDetail = `${data.label} is starting; its process has not appeared yet`;
       } else {
         const before = new Set(data.beforeTitles);
         const opened = [...(await windowTitles())].filter((title) => !before.has(title));
@@ -285,8 +285,8 @@ export const appLaunchTool = defineTool<z.infer<typeof inputSchema>>({
           };
         }
         lastDetail = opened.length
-          ? `${data.label} did not open; new windows: ${opened.slice(0, 3).join(", ")}`
-          : `${data.label} did not open within 8 seconds`;
+          ? `${data.label} is starting; new windows so far: ${opened.slice(0, 3).join(", ")}`
+          : `${data.label} is starting; no window of its own has appeared yet`;
       }
 
       await sleep(400);
