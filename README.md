@@ -21,6 +21,9 @@ cards, an audit trail, and Composio connectors.
   routing, and speech synthesis, then plays the response locally.
 - **Screen context** - press `Ctrl+Space` to capture the virtual desktop
   once and send a masked frame to the local gateway.
+- **Visual grounding** - ask “what's on my screen?” after configuring a local
+  vision adapter with `NUMA_VISION_URL`. The gateway validates descriptions,
+  visible text, and bounding boxes without exposing pointer or keyboard control.
 - **Connector lane** - GitHub, Gmail, and Todoist actions run through
   Composio MCP with centralized policy, approvals, and execution history.
 - **Agent lane** - OpenCode is managed as a service by the gateway for
@@ -67,6 +70,27 @@ npm start
 The gateway expects its local runtime configuration and connected Composio
 credentials from the OpenCode environment. It is designed to use the existing
 managed OpenCode service rather than launching `opencode serve` itself.
+
+### Local screen vision adapter
+
+Screen images remain local by default. Set `NUMA_VISION_URL` to a localhost
+adapter that accepts the captured frame as JSON and returns:
+
+```json
+{
+  "summary": "A browser window is open on the desktop.",
+  "text": ["Visible text"],
+  "elements": [
+    {"label": "Browser window", "kind": "window", "x": 0, "y": 0,
+     "width": 900, "height": 700, "confidence": 0.94}
+  ],
+  "confidence": 0.91
+}
+```
+
+The adapter receives `imageBase64`, `contentType`, dimensions, monitor and
+cursor metadata at `POST /v1/screen/analyze`. Remote providers are rejected
+unless `NUMA_ALLOW_REMOTE_VISION=1` is explicitly set.
 
 ### Poni
 

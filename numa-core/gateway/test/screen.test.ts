@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ScreenFrameStore } from "../src/screen.ts";
+import { ScreenFrameStore, ScreenVisionUnavailableError } from "../src/screen.ts";
 
 const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
 
@@ -43,4 +43,66 @@ test("screen frame store rejects unsupported images and invalid dimensions", () 
       }),
     /width is invalid/,
   );
+});
+
+test("screen analysis sends the latest frame to a local vision adapter", async () => {
+  const store = new ScreenFrameStore();
+  store.put({
+    imageBase64: png.toString("base64"),
+    width: 1920,
+    height: 1080,
+    monitor: "DISPLAY1",
+    cursorX: 400,
+    cursorY: 250,
+  });
+
+  const previousUrl = process.env.NUMA_VISION_URL;
+  const previousFetch = globalThis.fetch;
+  process.env.NUMA_VISION_URL = "http://127.0.0.1:9999/analyze";
+  const received: { value: Record<string, unknown> | null } = { value: null };
+  globalThis.fetch = (async (_input, init) => {
+    received.value = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return new Response(
+      JSON.stringify({
+        summary: "A browser window is open on the desktop.",
+        text: ["NUMA"],
+        elements: [
+          { label: "Browser window", kind: "window", x: 0, y: 0, width: 900, height: 700, confidence: 0.94 },
+        ],
+        confidence: 0.91,
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const analysis = await store.analyze("What is on screen?");
+    assert.equal(analysis.status, "ready");
+    assert.equal(analysis.summary, "A browser window is open on the desktop.");
+    assert.equal(analysis.elements[0]?.label, "Browser window");
+    assert.equal(received.value?.width, 1920);
+    assert.equal(received.value?.question, "What is on screen?");
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousUrl === undefined) delete process.env.NUMA_VISION_URL;
+    else process.env.NUMA_VISION_URL = previousUrl;
+  }
+});
+
+test("screen analysis refuses to silently send frames without a local provider", async () => {
+  const store = new ScreenFrameStore();
+  store.put({
+    imageBase64: png.toString("base64"),
+    width: 1,
+    height: 1,
+    monitor: "DISPLAY1",
+  });
+  const previousUrl = process.env.NUMA_VISION_URL;
+  delete process.env.NUMA_VISION_URL;
+  try {
+    await assert.rejects(store.analyze(), ScreenVisionUnavailableError);
+  } finally {
+    if (previousUrl === undefined) delete process.env.NUMA_VISION_URL;
+    else process.env.NUMA_VISION_URL = previousUrl;
+  }
 });

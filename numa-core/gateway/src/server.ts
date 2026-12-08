@@ -23,7 +23,7 @@ import {
 import { ensureOpenCodeOnce } from "./opencode-service.ts";
 import type { ToolRegistry } from "./registry.ts";
 import { type RouteMatch, approvalIntent, jobGoal, routeText } from "./router.ts";
-import { ScreenFrameStore } from "./screen.ts";
+import { ScreenFrameStore, ScreenVisionUnavailableError } from "./screen.ts";
 
 const executionRequestSchema = z.object({
   toolId: z.string().min(1),
@@ -65,6 +65,10 @@ const screenFrameSchema = z.object({
   monitor: z.string().trim().min(1).max(200),
   cursorX: z.number().finite().optional(),
   cursorY: z.number().finite().optional(),
+});
+
+const screenAnalysisSchema = z.object({
+  question: z.string().trim().min(1).max(500).optional(),
 });
 
 // OpenCode reuses one conversation/session. It cannot safely accept a second
@@ -289,7 +293,8 @@ export interface GatewayDeps {  engine: ExecutionEngine;
 export async function buildServer(deps: GatewayDeps): Promise<FastifyInstance> {
   const app = Fastify({
     logger: { level: deps.logLevel ?? "info" },
-    bodyLimit: 2 * 1024 * 1024,
+    // A captured PNG is bounded by MAX_SCREEN_BYTES; base64 adds ~33%.
+    bodyLimit: 18 * 1024 * 1024,
   });
 
   app.setErrorHandler((error: FastifyError, _request, reply) => {
@@ -311,6 +316,9 @@ export async function buildServer(deps: GatewayDeps): Promise<FastifyInstance> {
         );
     }
     if (error instanceof ExecutionError) {
+      return reply.status(error.statusCode).send({ error: error.message });
+    }
+    if (error instanceof ScreenVisionUnavailableError) {
       return reply.status(error.statusCode).send({ error: error.message });
     }
     if (error.validation) {
@@ -378,6 +386,16 @@ export async function buildServer(deps: GatewayDeps): Promise<FastifyInstance> {
   });
 
   app.get("/v1/screen", async () => screen.metadata() ?? { frame: null });
+
+  app.post("/v1/screen/analyze", async (request, reply) => {
+    const parsed = screenAnalysisSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send({
+        error: parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; "),
+      });
+    }
+    return reply.status(200).send(await screen.analyze(parsed.data.question));
+  });
 
   app.post("/v1/executions", async (request, reply) => {
     const parsed = executionRequestSchema.safeParse(request.body ?? {});
@@ -534,6 +552,25 @@ export async function buildServer(deps: GatewayDeps): Promise<FastifyInstance> {
         reply: "Okay, I left the OpenCode task available to continue later.",
         route: "opencode.close",
         status: "succeeded",
+      });
+    }
+
+    // Screen interpretation is deliberately read-only. It runs before the
+    // general model lane and never exposes a pointer or keyboard tool.
+    if (
+      /(?:what(?:'s| is) (?:on|in) (?:my )?screen|describe (?:my )?screen|read (?:this|the) screen|look at (?:this|my) screen)/i.test(
+        parsed.data.text,
+      )
+    ) {
+      const analysis = await screen.analyze(parsed.data.text);
+      return reply.status(200).send({
+        reply: analysis.summary,
+        route: "screen.vision",
+        status: "succeeded",
+        confidence: analysis.confidence,
+        elements: analysis.elements,
+        text: analysis.text,
+        capturedAt: analysis.frame.capturedAt,
       });
     }
 
