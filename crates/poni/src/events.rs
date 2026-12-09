@@ -263,6 +263,9 @@ pub enum AppEvent {
     NumaTranscript(String),
     /// NUMA Core returned an assistant response.
     NumaResponse(String),
+    /// The gateway located an element on the last capture: where to draw the
+    /// ring, in screenshot pixels, plus the frame size it came from.
+    NumaPoint(crate::services::pointer::PointTarget),
     /// NUMA finished playing its spoken response.
     NumaSpeechEnded,
     /// The gateway cancelled an active coding task and returned its progress summary.

@@ -355,19 +355,50 @@ pub fn ask(text: String, sink: EventSink) {
                 }
                 let json: serde_json::Value = serde_json::from_str(&response.body)
                     .map_err(|e| format!("invalid gateway response ({e})"))?;
-                json.get("reply")
+                let reply = json
+                    .get("reply")
                     .and_then(serde_json::Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
-                    .ok_or_else(|| "NUMA gateway returned no reply".into())
+                    .ok_or_else(|| "NUMA gateway returned no reply".to_string())?;
+                Ok((reply, point_from(&json)))
             })();
-            sink.send(match result {
-                Ok(text) => AppEvent::NumaResponse(text),
-                Err(error) => AppEvent::NumaFailed(error),
-            });
+            match result {
+                Ok((reply, point)) => {
+                    // The ring goes up first, then the words: the user sees
+                    // where before they hear why.
+                    if let Some(point) = point {
+                        sink.send(AppEvent::NumaPoint(point));
+                    }
+                    sink.send(AppEvent::NumaResponse(reply));
+                }
+                Err(error) => sink.send(AppEvent::NumaFailed(error)),
+            }
         })
         .ok();
+}
+
+/// Read the optional `point` a pointing turn carries, with the frame it came
+/// from so the overlay can scale it to the desktop.
+fn point_from(json: &serde_json::Value) -> Option<crate::services::pointer::PointTarget> {
+    let point = json.get("point")?;
+    let frame = json.get("frame");
+    let number =
+        |value: &serde_json::Value, key: &str| value.get(key).and_then(serde_json::Value::as_f64);
+    Some(crate::services::pointer::PointTarget {
+        x: number(point, "x")?,
+        y: number(point, "y")?,
+        width: number(point, "width").unwrap_or(1.0),
+        height: number(point, "height").unwrap_or(1.0),
+        label: point
+            .get("label")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("there")
+            .to_owned(),
+        frame_width: frame.and_then(|f| number(f, "width")).unwrap_or(0.0),
+        frame_height: frame.and_then(|f| number(f, "height")).unwrap_or(0.0),
+    })
 }
 
 /// Cancel the active gateway/OpenCode request. The result contains the truthful

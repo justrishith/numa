@@ -30,6 +30,7 @@ pub mod numa_events;
 pub mod oyenza;
 pub mod pairdrop;
 pub mod phonedrop;
+pub mod pointer;
 pub mod power;
 pub mod psu;
 pub mod recorder;

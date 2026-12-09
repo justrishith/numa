@@ -21,7 +21,7 @@ import {
 } from "./opencode.ts";
 import type { ToolRegistry } from "./registry.ts";
 import { type RouteMatch, approvalIntent, jobGoal, routeText } from "./router.ts";
-import { ScreenFrameStore, ScreenVisionUnavailableError } from "./screen.ts";
+import { ScreenFrameStore, ScreenFrameStaleError, ScreenTargetNotFoundError, ScreenVisionUnavailableError } from "./screen.ts";
 import { ModelUnavailableError, chatModel, openRouterKey, visionModel } from "./openrouter.ts";
 
 const executionRequestSchema = z.object({
@@ -68,6 +68,10 @@ const screenFrameSchema = z.object({
 
 const screenAnalysisSchema = z.object({
   question: z.string().trim().min(1).max(500).optional(),
+});
+
+const screenPointSchema = z.object({
+  query: z.string().trim().min(1).max(300),
 });
 
 // OpenCode now serves only the job planner, so voice turns no longer contend
@@ -152,6 +156,25 @@ function spokenAppReply(row: ExecutionRow, route: RouteMatch): string {
     return `I sent ${label} to open, but I couldn't confirm it came up.`;
   }
   return `I couldn't open ${label}.`;
+}
+
+/**
+ * "point at the search bar" / "where is the send button" as a pointing turn.
+ *
+ * A `where is X` question only means the screen when a capture is recent, so a
+ * knowledge question ("where is Lisbon") still reaches the model. The verbs
+ * that can only be about the screen are explicit and get a guidance answer when
+ * there is no fresh frame.
+ */
+function pointIntent(text: string): { query: string; explicit: boolean } | null {
+  const clean = text.trim().replace(/[?.!]+$/, "");
+  const explicit = clean.match(
+    /^(?:point (?:at|to)|show me where(?: the| my)?|highlight|circle|underline)\s+(.+)$/i,
+  );
+  if (explicit?.[1]) return { query: explicit[1].trim(), explicit: true };
+  const where = clean.match(/^where(?:'s| is)(?: the| my)?\s+(.+)$/i);
+  if (where?.[1]) return { query: where[1].trim(), explicit: false };
+  return null;
 }
 
 /** Collapse a spoken excerpt so a long task title does not run for a paragraph. */
@@ -400,6 +423,27 @@ export async function buildServer(deps: GatewayDeps): Promise<FastifyInstance> {
     return reply.status(200).send(await screen.analyze(parsed.data.question));
   });
 
+  app.post("/v1/screen/point", async (request, reply) => {
+    const parsed = screenPointSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send({
+        error: parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; "),
+      });
+    }
+    try {
+      return reply.status(200).send(await screen.point(parsed.data.query));
+    } catch (error) {
+      if (
+        error instanceof ScreenFrameStaleError ||
+        error instanceof ScreenTargetNotFoundError ||
+        error instanceof ScreenVisionUnavailableError
+      ) {
+        return reply.status(error.statusCode).send({ error: error.message });
+      }
+      throw error;
+    }
+  });
+
   app.post("/v1/executions", async (request, reply) => {
     const parsed = executionRequestSchema.safeParse(request.body ?? {});
     if (!parsed.success) {
@@ -556,6 +600,50 @@ export async function buildServer(deps: GatewayDeps): Promise<FastifyInstance> {
         route: "opencode.close",
         status: "succeeded",
       });
+    }
+
+    // Pointing: locate one element on the latest capture and hand the notch a
+    // box to draw. The gateway never moves the mouse; Poni only paints.
+    const asked = pointIntent(parsed.data.text);
+    if (asked && (asked.explicit || screen.isFresh())) {
+      if (!screen.isFresh()) {
+        return reply.status(200).send({
+          reply: "I need to see the screen first. Press Ctrl+Alt, then ask me to point.",
+          route: "screen.point",
+          status: "no_frame",
+        });
+      }
+      try {
+        const pointed = await screen.point(asked.query);
+        return reply.status(200).send({
+          reply: pointed.summary,
+          route: "screen.point",
+          status: "succeeded",
+          label: pointed.target.label,
+          confidence: pointed.target.confidence,
+          point: {
+            x: pointed.target.x,
+            y: pointed.target.y,
+            width: pointed.target.width,
+            height: pointed.target.height,
+            label: pointed.target.label,
+            confidence: pointed.target.confidence,
+          },
+          frame: { width: pointed.frame.width, height: pointed.frame.height },
+        });
+      } catch (error) {
+        if (
+          error instanceof ScreenFrameStaleError ||
+          error instanceof ScreenTargetNotFoundError
+        ) {
+          return reply.status(200).send({
+            reply: error.message,
+            route: "screen.point",
+            status: "not_found",
+          });
+        }
+        throw error;
+      }
     }
 
     // Screen interpretation is deliberately read-only. It runs before the

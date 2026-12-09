@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ScreenFrameStore, ScreenVisionUnavailableError } from "../src/screen.ts";
+import { ScreenFrameStore, ScreenTargetNotFoundError, ScreenVisionUnavailableError } from "../src/screen.ts";
 import { ModelUnavailableError } from "../src/openrouter.ts";
 
 const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
@@ -151,4 +151,181 @@ test("screen analysis names a missing model key instead of failing silently", as
     store.analyze(undefined, { env }),
     (error: Error) => error instanceof ModelUnavailableError && /OPENROUTER_API_KEY/.test(error.message),
   );
+});
+
+function pointingFetch(box: Record<string, unknown>): typeof fetch {
+  return (async () =>
+    new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                summary: "The send button is at the bottom right.",
+                label: "Send",
+                confidence: 0.9,
+                ...box,
+              }),
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )) as typeof fetch;
+}
+
+function pointerStore(): ScreenFrameStore {
+  const store = new ScreenFrameStore();
+  store.put({
+    imageBase64: png.toString("base64"),
+    width: 1600,
+    height: 900,
+    monitor: "virtual-desktop",
+  });
+  return store;
+}
+
+test("pointing returns a clampable box and its centre", async () => {
+  const store = pointerStore();
+  const env: NodeJS.ProcessEnv = { ...process.env, OPENROUTER_API_KEY: "test-key" };
+  delete env.NUMA_VISION_URL;
+
+  const result = await store.point("the send button", {
+    env,
+    fetchImpl: pointingFetch({ x: 1200, y: 800, width: 120, height: 48 }),
+  });
+
+  assert.equal(result.status, "ready");
+  assert.equal(result.target.label, "Send");
+  assert.equal(result.target.x, 1200);
+  assert.equal(result.target.width, 120);
+  assert.equal(result.target.pointX, 1260);
+  assert.equal(result.target.pointY, 824);
+  assert.equal(result.frame.width, 1600);
+});
+
+test("a normalized box is scaled to the screenshot", async () => {
+  const store = pointerStore();
+  const env: NodeJS.ProcessEnv = { ...process.env, OPENROUTER_API_KEY: "test-key" };
+  delete env.NUMA_VISION_URL;
+
+  const result = await store.point("the search bar", {
+    env,
+    fetchImpl: pointingFetch({ x: 0.25, y: 0.1, width: 0.5, height: 0.05 }),
+  });
+
+  assert.equal(result.target.x, 400);
+  assert.equal(result.target.y, 90);
+  assert.equal(result.target.width, 800);
+  assert.equal(result.target.height, 45);
+  assert.equal(result.target.pointX, 800);
+});
+
+test("a stale screenshot is refused instead of pointed at", async () => {
+  const store = pointerStore();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    OPENROUTER_API_KEY: "test-key",
+    NUMA_POINT_MAX_AGE_MS: "10",
+  };
+  delete env.NUMA_VISION_URL;
+
+  await assert.rejects(
+    store.point("the send button", { env, fetchImpl: pointingFetch({ x: 1, y: 1, width: 10, height: 10 }) }),
+    /Press Ctrl\+Alt/,
+  );
+});
+
+test("a zero-confidence answer is not a location", async () => {
+  const store = pointerStore();
+  const env: NodeJS.ProcessEnv = { ...process.env, OPENROUTER_API_KEY: "test-key" };
+  delete env.NUMA_VISION_URL;
+
+  await assert.rejects(
+    store.point("a unicorn", {
+      env,
+      fetchImpl: pointingFetch({ x: 0, y: 0, width: 1, height: 1, confidence: 0 }),
+    }),
+    ScreenTargetNotFoundError,
+  );
+});
+
+test("a box in a model's own shape is still read", async () => {
+  const store = pointerStore();
+  const env: NodeJS.ProcessEnv = { ...process.env, OPENROUTER_API_KEY: "test-key" };
+  delete env.NUMA_VISION_URL;
+
+  const oddFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                summary: "The send button is at the bottom right.",
+                label: "Send",
+                target: { left: 1200, top: 800, w: 120, h: 48 },
+                confidence: 90,
+              }),
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )) as typeof fetch;
+
+  const result = await store.point("the send button", { env, fetchImpl: oddFetch });
+  assert.equal(result.target.x, 1200);
+  assert.equal(result.target.y, 800);
+  assert.equal(result.target.width, 120);
+  assert.equal(result.target.confidence, 0.9);
+});
+
+test("a bare centre point becomes a small box", async () => {
+  const store = pointerStore();
+  const env: NodeJS.ProcessEnv = { ...process.env, OPENROUTER_API_KEY: "test-key" };
+  delete env.NUMA_VISION_URL;
+
+  const result = await store.point("the logo", {
+    env,
+    fetchImpl: pointingFetch({ centerX: 800, centerY: 100, label: "Logo", width: 40, height: 20 }),
+  });
+
+  assert.equal(result.target.x, 780);
+  assert.equal(result.target.y, 90);
+  assert.equal(result.target.pointX, 800);
+  assert.equal(result.target.pointY, 100);
+});
+
+test("an unreadable reply is retried once, not guessed at", async () => {
+  const store = pointerStore();
+  const env: NodeJS.ProcessEnv = { ...process.env, OPENROUTER_API_KEY: "test-key" };
+  delete env.NUMA_VISION_URL;
+
+  let calls = 0;
+  const flaky = (async () => {
+    calls += 1;
+    const content =
+      calls === 1
+        ? JSON.stringify({ summary: "It is up there.", label: "About", coordinates: "top" })
+        : JSON.stringify({
+            summary: "The About link is in the header.",
+            label: "About",
+            x: 513,
+            y: 104,
+            width: 30,
+            height: 14,
+            confidence: 0.9,
+          });
+    return new Response(
+      JSON.stringify({ choices: [{ message: { content } }] }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  const result = await store.point("the About link", { env, fetchImpl: flaky });
+  assert.equal(calls, 2);
+  assert.equal(result.target.x, 513);
+  assert.equal(result.target.label, "About");
 });

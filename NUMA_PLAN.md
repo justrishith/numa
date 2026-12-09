@@ -47,12 +47,14 @@ NUMA:    see -> point -> explain -> act -> verify -> remember
 | Fact | Value | Evidence |
 | --- | --- | --- |
 | Gateway | up on 8900, 14 tools, STT configured, OpenCode up | `GET /v1/health` |
-| Tests | 111 pass / 0 fail, 12 files | `npm test` |
+| Tests | 121 pass / 0 fail, 13 files | `npm test` |
 | Typecheck | clean | `npx tsc --noEmit` exit 0 |
 | Jobs | live loop, evidence gate, cancel, recovery; one live Todoist job succeeded | `test/jobs.test.ts`; `POST /v1/jobs` live run `e41a7485-f269-4d78-b5b9-2d1f5e06cd70` |
 | Reused OpenCode sessions | Follow-ups read the newest assistant answer, not the prior turn | `test/voice.test.ts`; live two-turn `/v1/ask` check |
-| Model | active `opencode/deepseek-v4.1-flash-free`; five-model fallback chain retained | `GET /v1/health`; live `/v1/ask` |
+| Model | chat and vision both `google/gemini-3.6-flash` (OpenRouter); five-model fallback chain retained | `GET /v1/health`; live `/v1/ask` |
 | Model fallback | 429/401/402/403 falls through before the user hears an error | `test/model-chain.test.ts` 7 |
+| Voice lane | `/v1/ask` answers with one direct model call; OpenCode only plans jobs | `src/fast-chat.ts`; live `/v1/ask` |
+| Pointing | `/v1/screen/point` returns a clamped box on a fresh frame; Poni paints a click-through ring | `test/screen.test.ts`; live `/v1/ask "point at …"` |
 | Voice approval | `yes`/`no` reach the same engine call as the card | live `POST /v1/ask "nope"` → `approval.deny`, execution cancelled; `test/execution.test.ts` pending-approval case |
 | Copilot | not exposed by the local OpenCode 2.2.5 service | `/api/model` has 0 `github-copilot` rows |
 | YouTube Music | desktop app exits on launch; lane parked | `KERNELBASE.dll 0x80000003`, ~20 s |
@@ -82,9 +84,9 @@ without behavior · `MISSING` not built · `BLOCKED` built but externally stoppe
 | Knows which monitor holds the cursor | Yes, labelled | Frame includes virtual-desktop bounds and cursor coordinates | PARTIAL |
 | Accessibility-tree grounding | Yes (Windows UIA) | None | MISSING |
 | Offline OCR fallback | Yes | None (Windows.Media.Ocr available) | MISSING |
-| Vision-model grounding | Yes | Read-only `/v1/screen/analyze` adapter returns validated descriptions and boxes | PARTIAL |
-| Screen privacy (hide NUMA from captures) | n/a | `WDA_EXCLUDEFROMCAPTURE` support in Poni | PARTIAL |
-| "What am I looking at?" answer | Yes | Voice intent calls the read-only screen analysis route | PARTIAL |
+| Vision-model grounding | Yes | Read-only `/v1/screen/analyze` and `/v1/screen/point` return validated descriptions and boxes | LIVE |
+| Screen privacy (hide NUMA from captures) | n/a | `WDA_EXCLUDEFROMCAPTURE` on the island, visual and pointing windows | PARTIAL |
+| "What am I looking at?" answer | Yes | Voice intent calls the read-only screen analysis route | LIVE |
 
 ### Voice
 
@@ -104,11 +106,12 @@ without behavior · `MISSING` not built · `BLOCKED` built but externally stoppe
 
 | Capability | Clicky | NUMA today | Status |
 | --- | --- | --- | --- |
-| Fly to an exact pixel | Yes, animated | None | MISSING |
-| Highlight ring on the target | Yes | None | MISSING |
-| Arrows / circles / underlines / labels | Yes | None | MISSING |
-| Step-by-step spoken walkthrough | Yes | Model can explain in text/voice, no visual anchor | PARTIAL |
-| Click-through overlay (never steals input) | Yes | Not built | MISSING |
+| Fly to an exact pixel | Yes, animated | No cursor travel; the ring marks the pixel | PARTIAL |
+| Highlight ring on the target | Yes | Pulsing ring, centre dot, label pill, 6.5 s lifetime | LIVE |
+| Arrows / circles / underlines / labels | Yes | Arrow and label; circles/underlines not yet | PARTIAL |
+| Step-by-step spoken walkthrough | Yes | Point at one element per turn; no multi-step walk yet | PARTIAL |
+| Click-through overlay (never steals input) | Yes | `WS_EX_TRANSPARENT` + `WS_EX_NOACTIVATE` + `HTTRANSPARENT` | LIVE |
+| Stale-frame refusal | n/a | Frames older than `NUMA_POINT_MAX_AGE_MS` (120 s) are refused with a re-capture hint | LIVE |
 
 ### Hands (what Clicky does not do)
 
@@ -200,7 +203,7 @@ Deliverables:
 Acceptance: `/v1/ask` answers 10/10; one job reaches `succeeded`; no quota
 error in a 10-command run; approval works by voice and by card.
 
-### P1 - Eyes
+### P1 - Eyes (done)
 
 Deliverables:
 
@@ -214,15 +217,25 @@ Deliverables:
 Acceptance: "what's on my screen" is correct for three different apps; the
 notch never appears in the capture; a capture costs under ~150 ms.
 
-### P2 - Pointer (Clicky parity)
+### P2 - Pointer (Clicky parity) - in progress
 
-Deliverables:
+Done:
 
-- A click-through, topmost, per-monitor overlay window in Poni that draws a
-  companion, a ring, an arrow, a circle, an underline and a label.
-- Vision returns normalized coordinates plus a label; `screen.point` verifies
-  the element is still there on a fresh capture.
-- Escape clears the overlay; overlay never takes focus or clicks.
+- A click-through, topmost, per-monitor overlay in Poni (`services/pointer.rs`):
+  pulsing ring, centre dot, arrow and label pill, excluded from capture, gone
+  on Escape, on the next gesture, or after 6.5 s.
+- `POST /v1/screen/point` and a voice intent ("point at …", "where is …")
+  return a clamped box in screenshot pixels plus a label; stale frames are
+  refused instead of guessed.
+- Poni parses `point`/`frame` on the `/v1/ask` reply into `AppEvent::NumaPoint`
+  and scales the box to the virtual desktop.
+
+Remaining:
+
+- Per-monitor rather than virtual-desktop geometry, so mixed-DPI setups land
+  exactly.
+- Circle/underline shapes and a multi-step walkthrough that advances on "next".
+- A fresh capture to verify the element before the ring appears.
 
 Acceptance: "point at the search bar" lands on the element in three apps;
 typing and clicking underneath still work while the overlay is up.
@@ -299,12 +312,27 @@ npm test
 Invoke-RestMethod http://127.0.0.1:8900/v1/health
 ```
 
-Expected today: exit 0, 109/109, `{gateway: up, tools: 14, opencode: up,
-model: "opencode/deepseek-v4.1-flash-free"}`; the active model may rotate when
-the current provider reaches quota or authentication failure.
+Expected today: exit 0, 121/121, `{gateway: up, tools: 14, opencode: up,
+chat: "google/gemini-3.6-flash", vision: "google/gemini-3.6-flash"}`; the
+active model may rotate when the current provider reaches quota or
+authentication failure.
 
 ## Changelog
 
+- **7 Dec 2026 (P0)** - Replaced the OpenCode voice lane with one direct
+  OpenRouter call (`src/fast-chat.ts`), so voice answers no longer wait on a
+  coding session; OpenCode is left to the job planner. Chat and vision both use
+  `google/gemini-3.6-flash`; `GET /v1/health` reports `chat` and `vision`.
+- **7 Dec 2026 (P1)** - `Ctrl+Alt` is now two gestures: a tap captures the
+  screen, a hold of 0.28 s or more dictates. `Ctrl+Space` still captures.
+- **7 Dec 2026 (P2)** - Pointing: `POST /v1/screen/point` locates one element
+  on the latest frame (model vision, or `NUMA_VISION_URL` with `task: point`),
+  clamps the box to the frame, and refuses frames older than 120 s. `/v1/ask`
+  answers "point at …" / "where is …" with a `point` box and a spoken sentence;
+  Poni draws a click-through ring from `AppEvent::NumaPoint`. Still read-only:
+  no click, no cursor move.
+- **7 Dec 2026 (P1)** - App-launch verification now waits up to 12 s and says
+  it could not confirm the window instead of failing the turn.
 - **6 Dec 2026 (P0)** - Model chain: five models that answered a real prompt,
   rotation on quota/auth, session dropped with the model, planner replays in a
   fresh session. `NUMA_OPENCODE_MODEL=openrouter/free` removed at the User

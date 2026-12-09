@@ -186,12 +186,19 @@ pub fn main_entry() -> i32 {
 
 fn run(selftest_dir: Option<String>) -> Result<i32> {
     window::register_classes(island_wndproc, helper_wndproc)?;
+    if let Err(e) = services::pointer::register_class() {
+        pwarn!("pointer overlay: class not registered ({e})");
+    }
     if let Err(e) = settings_host::register(settings_wndproc) {
         pwarn!("settings window: class not registered ({e})");
     }
     let hwnd = window::create_island_window()?;
     let helper = window::create_helper_window()?;
     pinfo!("windows created");
+    if std::env::var_os("NUMA_POINT_DEMO").is_some() {
+        pinfo!("pointer: NUMA_POINT_DEMO is set; showing one ring");
+        services::pointer::demo();
+    }
 
     let (raw_settings, s_out): (Settings, _) = load_json(&paths::settings_path());
     if let Some(m) = s_out.message() {
@@ -468,6 +475,8 @@ pub struct App {
     numa_capture_hotkey: bool,
     /// Ctrl+Alt+M mute toggle latch.
     numa_mute_hotkey: bool,
+    /// Escape latch: clears the pointing overlay without stealing the key.
+    numa_escape_latch: bool,
     /// A wake-word turn starts in the compact notch; explicit push-to-talk
     /// still opens the full NUMA page.
     numa_compact_capture: bool,
@@ -817,6 +826,7 @@ impl App {
             numa_talking: false,
             numa_capture_hotkey: false,
             numa_mute_hotkey: false,
+            numa_escape_latch: false,
             numa_compact_capture: false,
             numa_listen_until: None,
             numa_resume_after_speech: false,
@@ -3313,6 +3323,11 @@ impl App {
                     self.numa_listen_until = Some(now + services::wake::TURN_SECS);
                 }
             }
+            AppEvent::NumaPoint(target) => {
+                // Read-only pointing: the ring is painted over the desktop and
+                // clears itself, or on Escape. Nothing is clicked.
+                services::pointer::show(target);
+            }
             AppEvent::NumaResponse(text) => {
                 self.st.ui.numa.phase = crate::state::NumaPhase::Speaking;
                 if let Some(user) = self.st.ui.numa.transcript.take() {
@@ -5689,6 +5704,17 @@ impl App {
         } else if !mute {
             self.numa_mute_hotkey = false;
         }
+        // Escape clears the pointing ring. It is read, never swallowed, so the
+        // key still reaches whatever has focus.
+        let escape = unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 };
+        if escape && !self.numa_escape_latch {
+            self.numa_escape_latch = true;
+            if services::pointer::visible() {
+                services::pointer::dismiss();
+            }
+        } else if !escape {
+            self.numa_escape_latch = false;
+        }
         let held = ctrl && alt && !mute;
         // Ctrl+Alt is two gestures on one chord: a tap takes the screenshot the
         // user is asking about, a hold dictates. Nothing opens until the hold is
@@ -5699,6 +5725,10 @@ impl App {
             self.numa_hotkey = true;
             self.numa_hotkey_at = Some(now);
             self.numa_talking = false;
+            // A new gesture replaces the previous answer's ring.
+            if services::pointer::visible() {
+                services::pointer::dismiss();
+            }
         } else if !held && self.numa_hotkey {
             self.numa_hotkey = false;
             let held_for = self
