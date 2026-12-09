@@ -54,11 +54,11 @@ NUMA:    see -> point -> explain -> act -> verify -> remember
 | Model | chat and vision both `google/gemini-3.6-flash` (OpenRouter); five-model fallback chain retained | `GET /v1/health`; live `/v1/ask` |
 | Model fallback | 429/401/402/403 falls through before the user hears an error | `test/model-chain.test.ts` 7 |
 | Voice lane | `/v1/ask` answers with one direct model call; OpenCode only plans jobs | `src/fast-chat.ts`; live `/v1/ask` |
-| Pointing | `/v1/screen/point` returns a clamped box on a fresh frame; Poni paints a click-through ring | `test/screen.test.ts`; live `/v1/ask "point at …"` |
+| Pointing | `/v1/screen/point` returns a clamped box on a fresh frame; Poni paints a click-through ring; a cut-off or oddly-shaped model reply still yields a box | `test/screen.test.ts`; live `/v1/ask "point at …"` |
 | Voice approval | `yes`/`no` reach the same engine call as the card | live `POST /v1/ask "nope"` → `approval.deny`, execution cancelled; `test/execution.test.ts` pending-approval case |
 | Copilot | not exposed by the local OpenCode 2.2.5 service | `/api/model` has 0 `github-copilot` rows |
 | YouTube Music | desktop app exits on launch; lane parked | `KERNELBASE.dll 0x80000003`, ~20 s |
-| Git | HEAD `e91ffa5` pushed to `origin/main`; pointing slice committed | `git log -1`, `git status` |
+| Git | HEAD `7075baa` pushed to `origin/main`; pointing reliability slice committed | `git log -1`, `git status` |
 
 ## Feature matrix
 
@@ -318,14 +318,6 @@ active model may rotate when the current provider reaches quota or
 authentication failure.
 
 ## Changelog
-
-- **9 Dec 2026 (P2)** - Pointing no longer fails on a cut-off reply. The vision
-  prompt emits `x, y, width, height` before any prose and both pointing calls
-  ask for 2000 tokens, so a truncated answer still carries the box. The parser
-  also reads what models actually write: quad arrays (`[x, y, w, h]`), packed
-  strings (`"1200, 800, 120, 48"`), `box`/`bounds`/`rect`/`bbox` keys,
-  `"1200px"` coordinates, and an object cut off mid-write, whose numbers are
-  salvaged rather than retried. Four new tests cover those shapes.
 
 - **9 Dec 2026 (P2)** - Pointing reliability: the vision prompt now emits
   `x, y, width, height` before any prose, and both pointing calls allow 2000
