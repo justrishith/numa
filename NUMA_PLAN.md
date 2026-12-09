@@ -47,7 +47,7 @@ NUMA:    see -> point -> explain -> act -> verify -> remember
 | Fact | Value | Evidence |
 | --- | --- | --- |
 | Gateway | up on 8900, 14 tools, STT configured, OpenCode up | `GET /v1/health` |
-| Tests | 124 pass / 0 fail, 13 files | `npm test` |
+| Tests | 133 pass / 0 fail, 13 files | `npm test` |
 | Typecheck | clean | `npx tsc --noEmit` exit 0 |
 | Jobs | live loop, evidence gate, cancel, recovery; one live Todoist job succeeded | `test/jobs.test.ts`; `POST /v1/jobs` live run `e41a7485-f269-4d78-b5b9-2d1f5e06cd70` |
 | Reused OpenCode sessions | Follow-ups read the newest assistant answer, not the prior turn | `test/voice.test.ts`; live two-turn `/v1/ask` check |
@@ -58,7 +58,8 @@ NUMA:    see -> point -> explain -> act -> verify -> remember
 | Voice approval | `yes`/`no` reach the same engine call as the card | live `POST /v1/ask "nope"` → `approval.deny`, execution cancelled; `test/execution.test.ts` pending-approval case |
 | Copilot | not exposed by the local OpenCode 2.2.5 service | `/api/model` has 0 `github-copilot` rows |
 | YouTube Music | desktop app exits on launch; lane parked | `KERNELBASE.dll 0x80000003`, ~20 s |
-| Git | HEAD `7075baa` pushed to `origin/main`; pointing reliability slice committed | `git log -1`, `git status` |
+| Git | HEAD `f8c599b` pushed to `origin/main`; 402 reply-budget slice committed | `git log -1`, `git status` |
+| Model credits | OpenRouter balance at zero; a request returns one actionable 402 sentence, not a crash | live `/v1/screen/point` → `402 "…out of credits…"` |
 
 ## Feature matrix
 
@@ -312,13 +313,19 @@ npm test
 Invoke-RestMethod http://127.0.0.1:8900/v1/health
 ```
 
-Expected today: exit 0, 124/124, `{gateway: up, tools: 14, opencode: up,
+Expected today: exit 0, 133/133, `{gateway: up, tools: 14, opencode: up,
 chat: "google/gemini-3.6-flash", vision: "google/gemini-3.6-flash"}`; the
 active model may rotate when the current provider reaches quota or
 authentication failure.
 
 ## Changelog
 
+- **9 Dec 2026 (P2)** - Model credits: an OpenRouter 402 that names the tokens
+  the account can still afford now retries once at that budget (floor 256), so
+  a short reply still lands instead of the turn failing. A true shortfall
+  becomes a single actionable credits sentence with status 402; the live
+  pointing request now returns that sentence rather than a provider error.
+  133 tests pass.
 - **9 Dec 2026 (P2)** - Pointing reliability: the vision prompt now emits
   `x, y, width, height` before any prose, and both pointing calls allow 2000
   output tokens, so a reply that gets cut short still carries a usable box.
