@@ -42,7 +42,7 @@ Clicky:  see -> point -> explain
 NUMA:    see -> point -> explain -> act -> verify -> remember
 ```
 
-## Verified snapshot (6 Dec 2026)
+## Verified snapshot (9 Dec 2026)
 
 | Fact | Value | Evidence |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ NUMA:    see -> point -> explain -> act -> verify -> remember
 | Voice approval | `yes`/`no` reach the same engine call as the card | live `POST /v1/ask "nope"` → `approval.deny`, execution cancelled; `test/execution.test.ts` pending-approval case |
 | Copilot | not exposed by the local OpenCode 2.2.5 service | `/api/model` has 0 `github-copilot` rows |
 | YouTube Music | desktop app exits on launch; lane parked | `KERNELBASE.dll 0x80000003`, ~20 s |
-| Git | HEAD `dcfadf5`, all NUMA work local and uncommitted | `git status` |
+| Git | HEAD `e91ffa5` pushed to `origin/main`; pointing slice committed | `git log -1`, `git status` |
 
 ## Feature matrix
 
