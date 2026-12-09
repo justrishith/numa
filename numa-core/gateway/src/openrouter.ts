@@ -52,13 +52,33 @@ function fallbackChain(primary: string, env: NodeJS.ProcessEnv = process.env): s
 
 export class ModelUnavailableError extends Error {
   readonly statusCode: number;
+  /** When the provider refused a reply budget, how many tokens the account can still afford. */
+  readonly affordableTokens?: number;
 
-  constructor(message: string, statusCode = 503) {
+  constructor(message: string, statusCode = 503, affordableTokens?: number) {
     super(message);
     this.name = "ModelUnavailableError";
     this.statusCode = statusCode;
+    this.affordableTokens = affordableTokens;
   }
 }
+
+/**
+ * Read the reply budget a provider says the account can still afford.
+ *
+ * A nearly-empty account refuses the request outright ("You requested up to
+ * 2000 tokens, but can only afford 1171"); asking again inside that budget is
+ * the difference between a ring on screen and an error toast.
+ */
+export function affordableTokens(detail: string): number | undefined {
+  const match = /can only afford\s+([\d,]+)/i.exec(detail);
+  if (!match?.[1]) return undefined;
+  const value = Number(match[1].replace(/,/g, ""));
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined;
+}
+
+/** Below this a pointing reply is unlikely to survive its own reasoning. */
+const MIN_AFFORDABLE_TOKENS = 256;
 
 export interface CompletionRequest {
   /** Plain text content, or content parts when an image rides along. */
@@ -125,7 +145,11 @@ async function attempt(
     // another model the same malformed question only wastes time.
     const retryable =
       response.status === 429 || response.status === 408 || response.status >= 500;
-    throw new ModelUnavailableError(detail, retryable ? 503 : response.status);
+    throw new ModelUnavailableError(
+      detail,
+      retryable ? 503 : response.status,
+      response.status === 402 ? affordableTokens(detail) : undefined,
+    );
   }
 
   const text = body?.choices?.[0]?.message?.content?.trim() ?? "";
@@ -150,23 +174,56 @@ export async function complete(
   const timeoutMs = request.timeoutMs ?? defaultTimeoutMs(env);
   const started = performance.now();
   let lastError: unknown;
+  let creditFailure: ModelUnavailableError | undefined;
 
   for (const model of fallbackChain(request.model, env)) {
-    try {
-      const text = await attempt(request, model, apiKey, timeoutMs, fetchImpl);
-      return { text, model, ms: Math.round(performance.now() - started) };
-    } catch (error) {
-      lastError = error;
-      const status = (error as ModelUnavailableError).statusCode;
-      const name = (error as { name?: string }).name;
-      if (name === "TimeoutError" || name === "AbortError") continue;
-      if (status !== undefined && status !== 503) {
-        // A deterministic 4xx will fail identically on every model.
-        throw error;
+    let maxTokens = request.maxTokens;
+    let clamped = false;
+    for (;;) {
+      try {
+        const text = await attempt({ ...request, maxTokens }, model, apiKey, timeoutMs, fetchImpl);
+        return { text, model, ms: Math.round(performance.now() - started) };
+      } catch (error) {
+        lastError = error;
+        const failure = error as ModelUnavailableError;
+        const status = failure.statusCode;
+
+        if (status === 402) {
+          // A nearly-empty account still has room for a smaller reply. Ask
+          // again inside the budget it named before giving up on this model.
+          creditFailure ??= failure;
+          const affordable = failure.affordableTokens;
+          if (
+            !clamped &&
+            affordable !== undefined &&
+            affordable >= MIN_AFFORDABLE_TOKENS &&
+            (maxTokens === undefined || affordable < maxTokens)
+          ) {
+            clamped = true;
+            maxTokens = affordable;
+            continue;
+          }
+          // Out of credit here; a free model in the chain may still answer.
+          break;
+        }
+
+        const name = (error as { name?: string }).name;
+        if (name === "TimeoutError" || name === "AbortError") break;
+        if (status !== undefined && status !== 503) {
+          // A deterministic 4xx will fail identically on every model.
+          throw error;
+        }
+        break;
       }
     }
   }
 
+  if (creditFailure) {
+    throw new ModelUnavailableError(
+      "My model account is out of credits. Add credits on openrouter.ai and ask me again.",
+      402,
+    );
+  }
   const name = (lastError as { name?: string }).name;
   if (name === "TimeoutError" || name === "AbortError") {
     throw new ModelUnavailableError("The model took too long to answer. Ask me again.", 504);
