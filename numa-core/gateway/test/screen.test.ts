@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+﻿import assert from "node:assert/strict";
 import test from "node:test";
 import { ScreenFrameStore, ScreenTargetNotFoundError, ScreenVisionUnavailableError } from "../src/screen.ts";
 import { ModelUnavailableError } from "../src/openrouter.ts";
@@ -174,6 +174,15 @@ function pointingFetch(box: Record<string, unknown>): typeof fetch {
     )) as typeof fetch;
 }
 
+/** A provider reply with the model's own text untouched, so it can be malformed. */
+function rawTextFetch(content: string): typeof fetch {
+  return (async () =>
+    new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })) as typeof fetch;
+}
+
 function pointerStore(): ScreenFrameStore {
   const store = new ScreenFrameStore();
   store.put({
@@ -296,6 +305,89 @@ test("a bare centre point becomes a small box", async () => {
   assert.equal(result.target.y, 90);
   assert.equal(result.target.pointX, 800);
   assert.equal(result.target.pointY, 100);
+});
+
+test("a reply cut off mid-object still yields its box", async () => {
+  const store = pointerStore();
+  const env: NodeJS.ProcessEnv = { ...process.env, OPENROUTER_API_KEY: "test-key" };
+  delete env.NUMA_VISION_URL;
+
+  // Exactly what a reasoning model leaves behind when its token budget runs out.
+  const truncated = (async () =>
+    new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content:
+                '{"x": 1200, "y": 800, "width": 120, "height": 48, "label": "Build", "summary": "The Build button is at the',
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )) as typeof fetch;
+
+  const result = await store.point("the Build button", { env, fetchImpl: truncated });
+  assert.equal(result.target.x, 1200);
+  assert.equal(result.target.y, 800);
+  assert.equal(result.target.width, 120);
+  assert.equal(result.target.label, "Build");
+});
+
+test("a box given as four numbers, not named keys, is read", async () => {
+  const store = pointerStore();
+  const env: NodeJS.ProcessEnv = { ...process.env, OPENROUTER_API_KEY: "test-key" };
+  delete env.NUMA_VISION_URL;
+
+  const packed = await store.point("the Build button", {
+    env,
+    fetchImpl: pointingFetch({ box: "1200, 800, 120, 48" }),
+  });
+  assert.equal(packed.target.x, 1200);
+  assert.equal(packed.target.y, 800);
+  assert.equal(packed.target.height, 48);
+
+  const quad = await store.point("the Build button", {
+    env,
+    fetchImpl: pointingFetch({ box: [1200, 800, 120, 48] }),
+  });
+  assert.equal(quad.target.x, 1200);
+  assert.equal(quad.target.width, 120);
+  assert.equal(quad.target.pointX, 1260);
+});
+
+test("pixel units around a coordinate are ignored", async () => {
+  const store = pointerStore();
+  const env: NodeJS.ProcessEnv = { ...process.env, OPENROUTER_API_KEY: "test-key" };
+  delete env.NUMA_VISION_URL;
+
+  const result = await store.point("the Build button", {
+    env,
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  label: "Build",
+                  summary: "The Build button is at the bottom right.",
+                  x: "1200px",
+                  y: "800px",
+                  width: "120px",
+                  height: "48px",
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch,
+  });
+
+  assert.equal(result.target.x, 1200);
+  assert.equal(result.target.y, 800);
 });
 
 test("an unreadable reply is retried once, not guessed at", async () => {

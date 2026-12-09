@@ -113,25 +113,71 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>;
 }
 
+/** "1200px", "1,200" and 1200 all mean the same pixel to a ring. */
+function numberish(value: unknown): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (typeof value === "string") {
+    const cleaned = value.replace(/[^0-9.-]/g, "");
+    if (!cleaned.trim()) return undefined;
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+/** A box written as `[x, y, w, h]` or `"1200, 800, 120, 48"` rather than named keys. */
+function boxTuple(value: unknown): [number, number, number, number] | undefined {
+  const numbers = Array.isArray(value)
+    ? value.slice(0, 4).map(numberish)
+    : typeof value === "string"
+      ? value
+          .split(/[^0-9.-]+/)
+          .filter(Boolean)
+          .slice(0, 4)
+          .map((part) => numberish(part))
+      : [];
+  if (numbers.length !== 4) return undefined;
+  if (numbers.some((entry) => entry === undefined)) return undefined;
+  return numbers as [number, number, number, number];
+}
+
+/**
+ * When a reply is cut off mid-object, `JSON.parse` gives up but the numbers are
+ * still on the page in order. Reading them beats asking the model again.
+ */
+function salvagedFields(raw: string): Record<string, unknown> | undefined {
+  const scalars: Record<string, unknown> = {};
+  for (const match of raw.matchAll(/"([A-Za-z_]+)"\s*:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*[,}\s]/g)) {
+    const key = match[1];
+    if (key) scalars[key] = Number(match[2]);
+  }
+  for (const match of raw.matchAll(/"([A-Za-z_]+)"\s*:\s*"((?:[^"\\]|\\.)*)"/g)) {
+    const key = match[1];
+    if (key && scalars[key] === undefined) scalars[key] = match[2];
+  }
+  return Object.keys(scalars).length ? scalars : undefined;
+}
+
 /**
  * Read a box out of whatever a vision model actually returned: `width`/`w`,
- * a nested `box`/`target`, `left`/`top`, or a bare centre point. Models drift,
- * and a location is unambiguous enough to normalise rather than reject.
+ * a nested `box`/`target`, `left`/`top`, a bare centre point, a quad array, a
+ * "1200, 800, 120, 48" string, or an object that got cut off mid-write. Models
+ * drift, and a location is unambiguous enough to normalise rather than reject.
  */
 function parsePointReply(raw: unknown): { summary: string; box: z.infer<typeof pointSchema> } {
-  const root = typeof raw === "string" ? jsonFromReply(raw) : raw;
+  const text = typeof raw === "string" ? raw : undefined;
+  const root = text === undefined ? raw : (jsonFromReply(text) ?? salvagedFields(text));
   const outer = asRecord(Array.isArray(root) ? root[0] : root);
   const inner =
     asRecord(outer?.box) ?? asRecord(outer?.element) ?? asRecord(outer?.target) ?? asRecord(outer?.location);
+  const tuple =
+    boxTuple(outer?.box) ?? boxTuple(outer?.bounds) ?? boxTuple(outer?.rect) ?? boxTuple(outer?.bbox);
 
   const pick = (...keys: string[]): number | undefined => {
     for (const key of keys) {
       for (const source of [inner, outer]) {
-        const value = source?.[key];
-        if (typeof value === "number" && Number.isFinite(value)) return value;
-        if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) {
-          return Number(value);
-        }
+        const value = numberish(source?.[key]);
+        if (value !== undefined) return value;
       }
     }
     return undefined;
@@ -152,6 +198,9 @@ function parsePointReply(raw: unknown): { summary: string; box: z.infer<typeof p
   let height = pick("height", "h");
   let x = pick("x", "left");
   let y = pick("y", "top");
+  if (tuple) {
+    [x, y, width, height] = tuple;
+  }
   if (x === undefined && centreX !== undefined) {
     width ??= 2;
     x = centreX - width / 2;
@@ -471,7 +520,8 @@ export class ScreenFrameStore {
     const imageText = `Find: ${query}\n\nThe screenshot is ${frame.width}x${frame.height} pixels (${frame.monitor}).`;
     const system = `You locate one element in a screenshot for a voice assistant that will place a ring on it.
 Return one JSON object and nothing else:
-{"summary": string, "label": string, "x": number, "y": number, "width": number, "height": number, "confidence": number}
+{"x": number, "y": number, "width": number, "height": number, "label": string, "summary": string, "confidence": number}
+Put the numbers first: if the reply is ever cut short, the box still arrives.
 x, y, width, height box the element itself in image pixels, origin top-left; never the whole window.
 label: the element's visible name, at most five words.
 summary: one short, natural spoken sentence that names the element and says where it is. No markdown, no lists.
@@ -482,7 +532,9 @@ Never claim an action was performed and never output clicks or commands.`;
       {
         model: visionModel(env),
         json: true,
-        maxTokens: 600,
+        // Generous on purpose: a reasoning model spends part of this budget
+        // before it writes the JSON, and a cut-off object is a lost target.
+        maxTokens: 2000,
         temperature: 0.1,
         timeoutMs: visionTimeoutMs(env),
         messages: [
@@ -509,7 +561,7 @@ Never claim an action was performed and never output clicks or commands.`;
         {
           model: visionModel(env),
           json: true,
-          maxTokens: 600,
+          maxTokens: 2000,
           temperature: 0,
           timeoutMs: visionTimeoutMs(env),
           messages: [

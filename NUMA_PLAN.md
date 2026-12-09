@@ -47,7 +47,7 @@ NUMA:    see -> point -> explain -> act -> verify -> remember
 | Fact | Value | Evidence |
 | --- | --- | --- |
 | Gateway | up on 8900, 14 tools, STT configured, OpenCode up | `GET /v1/health` |
-| Tests | 121 pass / 0 fail, 13 files | `npm test` |
+| Tests | 124 pass / 0 fail, 13 files | `npm test` |
 | Typecheck | clean | `npx tsc --noEmit` exit 0 |
 | Jobs | live loop, evidence gate, cancel, recovery; one live Todoist job succeeded | `test/jobs.test.ts`; `POST /v1/jobs` live run `e41a7485-f269-4d78-b5b9-2d1f5e06cd70` |
 | Reused OpenCode sessions | Follow-ups read the newest assistant answer, not the prior turn | `test/voice.test.ts`; live two-turn `/v1/ask` check |
@@ -312,13 +312,28 @@ npm test
 Invoke-RestMethod http://127.0.0.1:8900/v1/health
 ```
 
-Expected today: exit 0, 121/121, `{gateway: up, tools: 14, opencode: up,
+Expected today: exit 0, 124/124, `{gateway: up, tools: 14, opencode: up,
 chat: "google/gemini-3.6-flash", vision: "google/gemini-3.6-flash"}`; the
 active model may rotate when the current provider reaches quota or
 authentication failure.
 
 ## Changelog
 
+- **9 Dec 2026 (P2)** - Pointing no longer fails on a cut-off reply. The vision
+  prompt emits `x, y, width, height` before any prose and both pointing calls
+  ask for 2000 tokens, so a truncated answer still carries the box. The parser
+  also reads what models actually write: quad arrays (`[x, y, w, h]`), packed
+  strings (`"1200, 800, 120, 48"`), `box`/`bounds`/`rect`/`bbox` keys,
+  `"1200px"` coordinates, and an object cut off mid-write, whose numbers are
+  salvaged rather than retried. Four new tests cover those shapes.
+
+- **9 Dec 2026 (P2)** - Pointing reliability: the vision prompt now emits
+  `x, y, width, height` before any prose, and both pointing calls allow 2000
+  output tokens, so a reply that gets cut short still carries a usable box.
+  `parsePointReply` also reads what models actually drift into: `w`/`h`/`left`/
+  `top`, a nested `box`/`target`/`element`, a quad array or `"1200, 800, 120,
+  48"` string, `"1200px"` coordinates, a bare centre point, and an object
+  truncated mid-write (scalars salvaged from the partial JSON). 124 tests pass.
 - **7 Dec 2026 (P0)** - Replaced the OpenCode voice lane with one direct
   OpenRouter call (`src/fast-chat.ts`), so voice answers no longer wait on a
   coding session; OpenCode is left to the job planner. Chat and vision both use
