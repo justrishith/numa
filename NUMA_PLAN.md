@@ -54,7 +54,7 @@ NUMA:    see -> point -> explain -> act -> verify -> remember
 | Model | chat and vision both `google/gemini-3.6-flash` (OpenRouter); five-model fallback chain retained | `GET /v1/health`; live `/v1/ask` |
 | Model fallback | 429/401/402/403 falls through before the user hears an error | `test/model-chain.test.ts` 7 |
 | Voice lane | `/v1/ask` answers with one direct model call; OpenCode only plans jobs | `src/fast-chat.ts`; live `/v1/ask` |
-| Pointing | `/v1/screen/point` returns a clamped box on a fresh frame; Poni paints a click-through ring; a cut-off or oddly-shaped model reply still yields a box | `test/screen.test.ts`; live `/v1/ask "point at …"` |
+| Pointing | `/v1/screen/point` returns a clamped box on a fresh frame; Poni paints a click-through ring; a cut-off or oddly-shaped model reply still yields a box. Live model pointing is blocked on credits; `NUMA_POINT_DEMO=1` ring and the frame/route tests still verify the path | `test/screen.test.ts`; `test/point*`; demo ring capture |
 | Voice approval | `yes`/`no` reach the same engine call as the card | live `POST /v1/ask "nope"` → `approval.deny`, execution cancelled; `test/execution.test.ts` pending-approval case |
 | Copilot | not exposed by the local OpenCode 2.2.5 service | `/api/model` has 0 `github-copilot` rows |
 | YouTube Music | desktop app exits on launch; lane parked | `KERNELBASE.dll 0x80000003`, ~20 s |
